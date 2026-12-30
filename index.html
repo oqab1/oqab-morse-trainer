@@ -869,7 +869,10 @@ render();
     if(!window.OQAccount||!OQAccount.boot) return;
     OQAccount.boot({strip:true}).then(function(){
       if(syncPull()){ render(); }
-      document.addEventListener('oq:identity',function(){ if(syncPull()){ render(); } else { syncNote(); } });
+      document.addEventListener('oq:identity',function(){
+        if(signedIn()){ if(syncPull()){ render(); } }
+        else { save(); render(); }   /* signed out: the device copy stays */
+      });
       document.addEventListener('oq-sync-status',function(){ syncNote(); });
       window.addEventListener('pagehide',function(){ syncNow(); });
       syncNote();
