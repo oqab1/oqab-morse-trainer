@@ -105,7 +105,7 @@ nav button{padding:7px 10px;font-size:13px;min-height:36px}
 </div>
 <nav id="tabs"></nav>
 </div></header>
-<div class="wrap"><div id="main"></div></div>
+<div class="wrap"><div id="syncnote" class="note" style="display:none"></div><div id="main"></div></div>
 <footer>
 <div><strong>Created by Mr. Ahmed Oqab</strong></div>
 <div>Questions? WhatsApp <a href="https://wa.me/966599840950" target="_blank" rel="noopener">+966 59 984 0950</a></div>
@@ -117,6 +117,11 @@ nav button{padding:7px 10px;font-size:13px;min-height:36px}
 <div id="chartletters"></div><h3 style="margin-top:6px">Numbers</h3><div id="chartnumbers"></div>
 <button class="check" type="button" id="chartclose">Close the chart</button>
 </div></div>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="/shared/firebase-config.js?v=v1.30"></script>
+<script src="/shared/account.js?v=v1.30"></script>
 <script>
 (function(){
 'use strict';
@@ -139,15 +144,39 @@ var LEVELS=[
 ];
 
 /* ---------- state ---------- */
-var KEY='oqab-morse-trainer-v1';
+var KEY='oqg.morse';            /* synced by the site account through the practice section */
+var UIKEY='oqab-morse-ui';      /* device only: sound and speed */
 var TEST=/[?&]test=1/.test(location.search);
 var S=load();
 function load(){
-  var base={v:1,chars:{},sound:true,speed:'normal',unlocked:1,passed:{},best:0,bestStreak:0};
-  try{ var raw=localStorage.getItem(KEY); if(raw){ var r=JSON.parse(raw); if(r&&r.v===1){ for(var k in base) if(!(k in r)) r[k]=base[k]; return r; } } }catch(e){}
+  var base={v:1,chars:{},sound:true,speed:'normal',unlocked:1,passed:{},best:0,bestStreak:0,streak:0};
+  try{
+    var raw=localStorage.getItem(KEY);
+    if(raw){ var r=JSON.parse(raw); if(r&&r.v===1){ for(var k in r) if(k in base) base[k]=r[k]; } }
+    var ui=JSON.parse(localStorage.getItem(UIKEY)||'null');
+    if(ui&&typeof ui==='object'){ if(typeof ui.sound==='boolean') base.sound=ui.sound; if(ui.speed) base.speed=ui.speed; }
+  }catch(e){}
   return base;
 }
-function save(){ try{ localStorage.setItem(KEY,JSON.stringify(S)); }catch(e){} }
+function save(){
+  try{ localStorage.setItem(KEY,JSON.stringify({v:1,chars:S.chars,unlocked:S.unlocked,passed:S.passed,best:S.best,bestStreak:S.bestStreak,streak:S.streak})); }catch(e){}
+  try{ localStorage.setItem(UIKEY,JSON.stringify({sound:S.sound,speed:S.speed})); }catch(e){}
+  syncPush();
+}
+/* ---- optional site-account sync (guest progress stays on this device) ---- */
+function signedIn(){ try{ return !!(window.OQAccount&&OQAccount.state&&OQAccount.state.user); }catch(e){ return false; } }
+function syncPush(){ if(!signedIn()) return; try{ OQAccount.flush(false); }catch(e){} }
+function syncNow(){ if(!signedIn()) return; try{ OQAccount.flush(true); }catch(e){} }
+function syncPull(){
+  try{
+    var raw=localStorage.getItem(KEY); if(!raw) return false;
+    var r=JSON.parse(raw); if(!r||r.v!==1) return false;
+    S.chars=r.chars||S.chars; S.passed=r.passed||S.passed;
+    S.unlocked=Math.max(S.unlocked||1,r.unlocked||1);
+    S.best=Math.max(S.best||0,r.best||0); S.bestStreak=Math.max(S.bestStreak||0,r.bestStreak||0);
+    return true;
+  }catch(e){ return false; }
+}
 function stats(ch){ return S.chars[ch]||{a:0,c:0}; }
 function mastered(ch){ var s=stats(ch); return s.c>=5 && s.a>0 && s.c/s.a>=0.8; }
 function levelOf(ch){ for(var i=0;i<LEVELS.length;i++){ if(LEVELS[i].chars.indexOf(ch)>=0) return LEVELS[i].n; } return 0; }
@@ -771,12 +800,31 @@ function renderProgress(main){
 }
 
 /* ---------- render ---------- */
+function syncNote(){
+  var n=document.getElementById('syncnote');
+  if(!n) return;
+  n.style.display='block';
+  n.innerHTML='';
+  var line=el('div','','Play without signing in and your progress stays on this device. Sign in with your Oqab English account and it follows you to any device.');
+  line.style.fontWeight='700';
+  n.appendChild(line);
+  var st=el('div','');
+  st.style.fontSize='13.5px'; st.style.marginTop='4px';
+  if(!signedIn()){
+    st.textContent='You are playing as a guest. Progress is saved on this device only.';
+  }else{
+    var name='';
+    try{ var u=OQAccount.state.user; name=(u&&(u.username||u.displayName||u.email))||''; }catch(e){}
+    st.textContent='Signed in'+(name?' as '+name:'')+'. Progress is saved to your account as well as this device.';
+  }
+  n.appendChild(st);
+}
 function render(){
   var main=document.getElementById('main');
   main.innerHTML='';
   var t=TABS[current].id;
   if(t!=='challenge') chStop();
-  headerStats(); renderTabs(); renderSoundBtn(); renderSpeed();
+  headerStats(); renderTabs(); renderSoundBtn(); renderSpeed(); syncNote();
   if(t==='guide') renderGuide(main);
   else if(t==='levels') renderLevels(main);
   else if(t==='chart') renderChartTab(main);
@@ -814,6 +862,21 @@ document.getElementById('againbtn').onclick=function(){
 };
 
 render();
+
+/* optional sign-in: the site account module syncs every oqg.* key through the practice section */
+(function(){
+  function boot(){
+    if(!window.OQAccount||!OQAccount.boot) return;
+    OQAccount.boot({strip:true}).then(function(){
+      if(syncPull()){ render(); }
+      document.addEventListener('oq:identity',function(){ if(syncPull()){ render(); } else { syncNote(); } });
+      document.addEventListener('oq-sync-status',function(){ syncNote(); });
+      window.addEventListener('pagehide',function(){ syncNow(); });
+      syncNote();
+    }).catch(function(){});
+  }
+  if(document.readyState==='complete') boot(); else window.addEventListener('load',boot);
+})();
 
 if(TEST){
   window.__morse={
